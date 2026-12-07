@@ -1,0 +1,36 @@
+# Python virtual environments
+.venv/
+.venv-linux/
+venv/
+env/
+
+# Python cache files
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Testing and coverage
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Jupyter
+.ipynb_checkpoints/
+
+# Model artifacts (keep locally)
+models/*.pkl
+models/*.joblib
+
+# Dataset files (keep locally)
+data/
+
+# Environment variables and secrets
+.env
+.env.*
+.streamlit/secrets.toml
+
+# IDE and operating system files
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
