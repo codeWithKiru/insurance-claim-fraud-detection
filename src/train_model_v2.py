@@ -3,6 +3,7 @@
 import pandas as pd
 import numpy as np
 import joblib
+import json
 
 from sklearn.model_selection import train_test_split
 from sklearn.compose import ColumnTransformer
@@ -310,3 +311,8 @@ print(confusion_matrix(y_test, y_test_pred))
 joblib.dump(best_model, "models/fraud_detection_model_v2.pkl")
 
 print("\nTuned model saved successfully!")
+
+with open("models/fraud_detection_threshold.json", "w") as file:
+    json.dump({"threshold": BEST_THRESHOLD}, file)
+
+print("Best threshold saved successfully!")

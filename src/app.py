@@ -2,24 +2,29 @@
 import streamlit as st
 import pandas as pd
 import joblib
+import numpy as np
+import json
+
+import shap
+import matplotlib.pyplot as plt
 
 # Load model and dataset
-model = joblib.load("models/fraud_detection_model.pkl")
-df = pd.read_csv("data/processed/fraud_cleaned.csv")
+model = joblib.load("models/fraud_detection_model_v2.pkl")
+with open("data/processed/app_schema.json", "r") as file:
+    schema = json.load(file)
 
-# Prepare feature information exactly as during training
-X = df.drop(columns=["FraudFound_P", "PolicyNumber"])
-X["RepNumber"] = X["RepNumber"].astype(str)
+numerical_features = [
+    col for col, details in schema.items()
+    if details["type"] == "numeric"
+]
 
-numerical_features = X.select_dtypes(
-    include=["int64", "float64"]
-).columns.tolist()
+categorical_features = [
+    col for col, details in schema.items()
+    if details["type"] == "categorical"
+]
 
-categorical_features = X.select_dtypes(
-    include=["str", "object"]
-).columns.tolist()
-
-THRESHOLD = 0.10
+with open("models/fraud_detection_threshold.json", "r") as file:
+    THRESHOLD = json.load(file)["threshold"]
 
 # Page configuration
 st.set_page_config(
@@ -38,6 +43,7 @@ st.info(
     "that a claim is fraudulent."
 )
 
+
 input_data = {}
 
 with st.form("claim_form"):
@@ -46,39 +52,34 @@ with st.form("claim_form"):
 
     col1, col2 = st.columns(2)
 
-    for index, feature in enumerate(X.columns):
+    for index, feature in enumerate(schema.keys()):
 
         container = col1 if index % 2 == 0 else col2
 
         with container:
 
-            if feature in numerical_features:
-                minimum = int(X[feature].min())
-                maximum = int(X[feature].max())
-                default = int(X[feature].median())
+            details = schema[feature]
 
+            if details["type"] == "numeric":
                 input_data[feature] = st.number_input(
                     feature,
-                    min_value=minimum,
-                    max_value=maximum,
-                    value=default,
-                    step=1
+                    min_value=float(details["min"]),
+                    max_value=float(details["max"]),
+                    value=float(details["default"]),
+                    step=1.0
                 )
 
             else:
-                options = sorted(
-                    X[feature].dropna().astype(str).unique().tolist()
-                )
-
                 input_data[feature] = st.selectbox(
                     feature,
-                    options
+                    details["options"]
                 )
 
     submitted = st.form_submit_button(
         "Predict Fraud Risk",
         type="primary"
     )
+
 
 
 if submitted:
@@ -151,8 +152,84 @@ if submitted:
     )
 
     st.caption(
-        "Display risk bands: Low < 5%, Moderate 5% to below 10%, "
-        "High ≥ 10%. These are illustrative categories, not independently "
-        "validated risk levels."
+        "Display risk bands: Low <5%, "
+        "Moderate 5% to below 11%, "
+        "High ≥11%. These are illustrative categories, "
+        "not independently validated risk levels."
     )
+
+
+    # SHAP explanation
+    st.divider()
+    st.subheader("🔍 Why did the model make this prediction?")
+
+    try:
+        preprocessor = model.named_steps["preprocessor"]
+        classifier = model.named_steps["classifier"]
+
+        # Transform the claim using the trained preprocessing pipeline
+        transformed_input = preprocessor.transform(input_df)
+
+        if hasattr(transformed_input, "toarray"):
+            transformed_input = transformed_input.toarray()
+
+        # Generate SHAP values
+        explainer = shap.TreeExplainer(classifier)
+        shap_values = explainer(transformed_input)
+
+        # Get the original transformed feature names
+        feature_names = preprocessor.get_feature_names_out()
+
+        # Display the top 5 contributing features in simple language
+        shap_contributions = shap_values.values[0]
+
+        top_indices = np.argsort(
+            np.abs(shap_contributions)
+        )[::-1][:5]
+
+        st.markdown("### Top 5 factors influencing this prediction")
+
+        for index in top_indices:
+            feature_name = feature_names[index]
+
+            # Make encoded feature names easier to read
+            readable_name = (
+                feature_name
+                .replace("cat__", "")
+                .replace("num__", "")
+                .replace("_", " ")
+            )
+
+            contribution = shap_contributions[index]
+
+            if contribution > 0:
+                direction = "Increased"
+            else:
+                direction = "Decreased"
+
+            st.write(
+                f"- **{readable_name}**: {direction} the model's "
+                f"fraud score (SHAP: {contribution:+.2f})"
+            )
+
+        explanation = shap.Explanation(
+            values=shap_values.values[0],
+            base_values=shap_values.base_values[0],
+            data=transformed_input[0],
+            feature_names=feature_names
+        )
+
+        # Display the top contributing features
+        shap.plots.waterfall(
+            explanation,
+            max_display=10,
+            show=False
+        )
+
+        st.pyplot(plt.gcf())
+        plt.close()
+
+    except Exception as e:
+        st.warning(f"SHAP explanation could not be generated: {e}")
+
 

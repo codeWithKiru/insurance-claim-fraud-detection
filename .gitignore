@@ -17,12 +17,16 @@ htmlcov/
 # Jupyter
 .ipynb_checkpoints/
 
-# Model artifacts (keep locally)
-models/*.pkl
-models/*.joblib
+# Model artifacts
+models/*
+!models/fraud_detection_model_v2.pkl
+!models/fraud_detection_threshold.json
 
-# Dataset files (keep locally)
-data/
+# Dataset files
+data/*
+!data/processed/
+data/processed/*
+!data/processed/app_schema.json
 
 # Environment variables and secrets
 .env
