@@ -14,18 +14,15 @@ from sklearn.impute import SimpleImputer
 from sklearn.linear_model import LogisticRegression
 from sklearn.ensemble import RandomForestClassifier
 from xgboost import XGBClassifier
+from src.feature_engineering import add_engineered_features
 
 from sklearn.model_selection import (
     StratifiedKFold,
     cross_validate,
-    RandomizedSearchCV,
-    cross_val_predict
+    RandomizedSearchCV
 )
-#from sklearn.model_selection import StratifiedKFold, cross_validate
-from sklearn.metrics import average_precision_score, make_scorer
-from sklearn.preprocessing import StandardScaler
 
-from sklearn.model_selection import RandomizedSearchCV
+from sklearn.preprocessing import StandardScaler
 from scipy.stats import randint, uniform
 
 from sklearn.metrics import (
@@ -38,6 +35,12 @@ from sklearn.metrics import (
 # Load the cleaned dataset
 df = pd.read_csv("data/processed/fraud_cleaned.csv")
 
+# Create engineered features
+df = add_engineered_features(df)
+
+print("Feature engineering completed!")
+print("Updated dataset shape:", df.shape)
+
 # Separate features and target
 X = df.drop(columns=["FraudFound_P", "PolicyNumber"])
 y = df["FraudFound_P"]
@@ -45,8 +48,13 @@ y = df["FraudFound_P"]
 # Treat RepNumber as a categorical feature
 X["RepNumber"] = X["RepNumber"].astype(str)
 
-# Split data into training and testing sets
-X_train, X_test, y_train, y_test = train_test_split(
+print("Total features after engineering:", X.shape[1])
+
+
+# Split data into training, validation and testing sets
+
+# First: Separate 20% for final testing
+X_temp, X_test, y_temp, y_test = train_test_split(
     X,
     y,
     test_size=0.20,
@@ -54,11 +62,26 @@ X_train, X_test, y_train, y_test = train_test_split(
     stratify=y
 )
 
-print("Dataset loaded successfully!")
+# Second: Separate 25% of the remaining data for validation
+X_train, X_val, y_train, y_val = train_test_split(
+    X_temp,
+    y_temp,
+    test_size=0.25,
+    random_state=42,
+    stratify=y_temp
+)
+
+print("\nDataset split completed!")
+
 print("Training records:", len(X_train))
+print("Validation records:", len(X_val))
 print("Testing records:", len(X_test))
-print("\nTarget distribution in training data:")
-print(y_train.value_counts(normalize=True))
+
+print("\nTarget distribution:")
+print("Training:\n", y_train.value_counts(normalize=True))
+print("Validation:\n", y_val.value_counts(normalize=True))
+print("Testing:\n", y_test.value_counts(normalize=True))
+
 
 # Identify numerical and categorical columns
 numerical_features = X.select_dtypes(
@@ -219,21 +242,16 @@ print("\nBest XGBoost PR-AUC:", random_search.best_score_)
 print("\nBest hyperparameters:")
 print(random_search.best_params_)
 
-# Cost-based threshold optimization
 
-# Hypothetical business costs (in INR)
-FN_COST = 10000  # Cost of missing a fraudulent claim
-FP_COST = 500    # Cost of investigating a genuine claim
+# Validation-based threshold optimization
 
-# Generate out-of-fold fraud probabilities using training data
-oof_probabilities = cross_val_predict(
-    random_search.best_estimator_,
-    X_train,
-    y_train,
-    cv=cv,
-    method="predict_proba",
-    n_jobs=1
-)[:, 1]
+# Relative business cost assumptions
+# These are scenario weights, NOT actual INR costs.
+FN_COST = 20
+FP_COST = 1
+
+# Generate fraud probabilities on validation data
+y_val_prob = random_search.best_estimator_.predict_proba(X_val)[:, 1]
 
 # Test different decision thresholds
 thresholds = np.arange(0.01, 1.00, 0.01)
@@ -242,11 +260,11 @@ cost_results = []
 
 for threshold in thresholds:
 
-    predictions = (oof_probabilities >= threshold).astype(int)
+    y_val_pred = (y_val_prob >= threshold).astype(int)
 
     tn, fp, fn, tp = confusion_matrix(
-        y_train,
-        predictions,
+        y_val,
+        y_val_pred,
         labels=[0, 1]
     ).ravel()
 
@@ -256,24 +274,24 @@ for threshold in thresholds:
         "Threshold": threshold,
         "False Positives": fp,
         "False Negatives": fn,
+        "True Positives": tp,
         "Total Cost": total_cost
     })
 
-# Compare estimated costs
 cost_df = pd.DataFrame(cost_results)
 
 best_cost_row = cost_df.loc[cost_df["Total Cost"].idxmin()]
 
 BEST_THRESHOLD = float(best_cost_row["Threshold"])
 
-print("\n========== COST-BASED THRESHOLD ANALYSIS ==========")
-print("Assumed missed fraud cost: ₹", FN_COST)
-print("Assumed false alarm cost: ₹", FP_COST)
+print("\n========== VALIDATION THRESHOLD ANALYSIS ==========")
+print("Relative missed-fraud cost:", FN_COST)
+print("Relative false-alarm cost:", FP_COST)
 
-print("\nBest threshold:", BEST_THRESHOLD)
-print("Estimated minimum cost: ₹", best_cost_row["Total Cost"])
+print("\nSelected threshold:", BEST_THRESHOLD)
+print("Minimum validation cost:", best_cost_row["Total Cost"])
 
-print("\nTop 10 threshold results:")
+print("\nBest 10 threshold results:")
 print(
     cost_df.sort_values("Total Cost").head(10).to_string(index=False)
 )
