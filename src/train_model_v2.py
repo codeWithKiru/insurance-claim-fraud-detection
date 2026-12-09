@@ -4,6 +4,7 @@ import pandas as pd
 import numpy as np
 import joblib
 import json
+import mlflow
 
 from sklearn.model_selection import train_test_split
 from sklearn.compose import ColumnTransformer
@@ -15,6 +16,18 @@ from sklearn.linear_model import LogisticRegression
 from sklearn.ensemble import RandomForestClassifier
 from xgboost import XGBClassifier
 from src.feature_engineering import add_engineered_features
+from src.config import (
+    DATA_PATH,
+    MODEL_DIR,
+    REPORT_DIR,
+    RANDOM_STATE,
+    TEST_SIZE,
+    VALIDATION_SIZE,
+    CV_FOLDS,
+    SCORING_METRIC,
+    FALSE_NEGATIVE_COST,
+    FALSE_POSITIVE_COST
+)
 
 from sklearn.model_selection import (
     StratifiedKFold,
@@ -29,11 +42,18 @@ from sklearn.metrics import (
     classification_report,
     confusion_matrix,
     average_precision_score,
-    roc_auc_score
+    roc_auc_score,
+    precision_score,
+    recall_score,
+    f1_score
 )
 
+# MLflow configuration
+mlflow.set_tracking_uri("sqlite:///mlflow.db")
+mlflow.set_experiment("Insurance Claim Fraud Detection")
+
 # Load the cleaned dataset
-df = pd.read_csv("data/processed/fraud_cleaned.csv")
+df = pd.read_csv(DATA_PATH)
 
 # Create engineered features
 df = add_engineered_features(df)
@@ -57,8 +77,8 @@ print("Total features after engineering:", X.shape[1])
 X_temp, X_test, y_temp, y_test = train_test_split(
     X,
     y,
-    test_size=0.20,
-    random_state=42,
+    test_size=TEST_SIZE, # Keep the existing 20% test split
+    random_state=RANDOM_STATE,
     stratify=y
 )
 
@@ -66,8 +86,8 @@ X_temp, X_test, y_temp, y_test = train_test_split(
 X_train, X_val, y_train, y_val = train_test_split(
     X_temp,
     y_temp,
-    test_size=0.25,
-    random_state=42,
+    test_size=VALIDATION_SIZE, # 25% of the remaining data = 20% overall
+    random_state=RANDOM_STATE,
     stratify=y_temp
 )
 
@@ -119,13 +139,13 @@ models = {
     "Logistic Regression": LogisticRegression(
         class_weight="balanced",
         max_iter=2000,
-        random_state=42
+        random_state=RANDOM_STATE
     ),
 
     "Random Forest": RandomForestClassifier(
         n_estimators=200,
         class_weight="balanced_subsample",
-        random_state=42,
+        random_state=RANDOM_STATE,
         n_jobs=-1
     ),
 
@@ -137,20 +157,20 @@ models = {
         colsample_bytree=0.8,
         scale_pos_weight=(y_train == 0).sum() / (y_train == 1).sum(),
         eval_metric="logloss",
-        random_state=42,
+        random_state=RANDOM_STATE,
         n_jobs=-1
     )
 }
 
 # Configure stratified 5-fold cross-validation
 cv = StratifiedKFold(
-    n_splits=5,
+    n_splits=CV_FOLDS,
     shuffle=True,
-    random_state=42
+    random_state=RANDOM_STATE
 )
 
 print("\nThree models configured successfully!")
-print("Cross-validation: 5 folds")
+print(f"Cross-validation: {CV_FOLDS} folds")
 
 # Store cross-validation results
 cv_results = []
@@ -172,7 +192,7 @@ for model_name, classifier in models.items():
         X_train,
         y_train,
         cv=cv,
-        scoring="average_precision",
+        scoring=SCORING_METRIC,
         n_jobs=1,
         return_train_score=False
     )
@@ -190,8 +210,20 @@ for model_name, classifier in models.items():
     print(f"Mean PR-AUC: {mean_pr_auc:.4f}")
     print(f"Std PR-AUC:  {std_pr_auc:.4f}")
 
+    with mlflow.start_run(run_name=f"{model_name}_CV"):
+        mlflow.log_param("model", model_name)
+        mlflow.log_param("cv_folds", CV_FOLDS)
+        mlflow.log_param("random_state", RANDOM_STATE)
+
+        mlflow.log_metric("mean_cv_pr_auc", mean_pr_auc)
+        mlflow.log_metric("std_cv_pr_auc", std_pr_auc)
+
 # Display comparison
 results_df = pd.DataFrame(cv_results)
+results_df.to_csv(
+    REPORT_DIR / "model_comparison.csv",
+    index=False
+)
 
 print("\n========== MODEL COMPARISON ==========")
 print(results_df.sort_values(
@@ -206,7 +238,7 @@ xgb_pipeline = Pipeline([
     ("classifier", XGBClassifier(
         scale_pos_weight=(y_train == 0).sum() / (y_train == 1).sum(),
         eval_metric="logloss",
-        random_state=42,
+        random_state=RANDOM_STATE,
         n_jobs=1
     ))
 ])
@@ -226,12 +258,13 @@ random_search = RandomizedSearchCV(
     estimator=xgb_pipeline,
     param_distributions=param_distributions,
     n_iter=20,
-    scoring="average_precision",
+    scoring=SCORING_METRIC,
     cv=cv,
-    random_state=42,
+    random_state=RANDOM_STATE,
     n_jobs=1,
     verbose=2,
-    refit=True
+    refit=True,
+    error_score="raise"
 )
 
 print("\nStarting XGBoost hyperparameter tuning...")
@@ -247,8 +280,8 @@ print(random_search.best_params_)
 
 # Relative business cost assumptions
 # These are scenario weights, NOT actual INR costs.
-FN_COST = 20
-FP_COST = 1
+FN_COST = FALSE_NEGATIVE_COST
+FP_COST = FALSE_POSITIVE_COST
 
 # Generate fraud probabilities on validation data
 y_val_prob = random_search.best_estimator_.predict_proba(X_val)[:, 1]
@@ -299,6 +332,22 @@ print(
 # Get the best tuned XGBoost pipeline
 best_model = random_search.best_estimator_
 
+# Start MLflow run for tuned XGBoost
+mlflow.start_run(run_name="XGBoost_Tuned_V2")
+
+mlflow.log_params(random_search.best_params_)
+mlflow.log_param("model", "XGBoost")
+mlflow.log_param("cv_folds", CV_FOLDS)
+mlflow.log_param("random_state", RANDOM_STATE)
+mlflow.log_param("false_negative_cost", FN_COST)
+mlflow.log_param("false_positive_cost", FP_COST)
+mlflow.log_param("training_records", len(X_train))
+mlflow.log_param("validation_records", len(X_val))
+mlflow.log_param("testing_records", len(X_test))
+mlflow.log_param("feature_count", X_train.shape[1])
+mlflow.log_param("dataset", "Fraud Oracle")
+mlflow.log_param("dataset_period", "1994-1996")
+
 # Predict fraud probabilities on unseen test data
 y_test_prob = best_model.predict_proba(X_test)[:, 1]
 
@@ -311,8 +360,11 @@ y_test_pred = (y_test_prob >= THRESHOLD).astype(int)
 # Evaluate model performance
 print("\n========== FINAL TEST EVALUATION ==========")
 
-print("\nPR-AUC:", average_precision_score(y_test, y_test_prob))
-print("ROC-AUC:", roc_auc_score(y_test, y_test_prob))
+pr_auc = average_precision_score(y_test, y_test_prob)
+roc_auc = roc_auc_score(y_test, y_test_prob)
+
+print("\nPR-AUC:", pr_auc)
+print("ROC-AUC:", roc_auc)
 
 print("\nClassification Report:")
 print(classification_report(
@@ -322,15 +374,57 @@ print(classification_report(
     zero_division=0
 ))
 
+tn, fp, fn, tp = confusion_matrix(
+    y_test, y_test_pred, labels=[0, 1]
+).ravel()
+
 print("\nConfusion Matrix:")
-print(confusion_matrix(y_test, y_test_pred))
+print([[tn, fp], [fn, tp]])
+
+# Log test metrics to MLflow
+mlflow.log_metrics({
+    "test_pr_auc": pr_auc,
+    "test_roc_auc": roc_auc,
+    "test_precision": precision_score(y_test, y_test_pred, zero_division=0),
+    "test_recall": recall_score(y_test, y_test_pred, zero_division=0),
+    "test_f1": f1_score(y_test, y_test_pred, zero_division=0)
+})
+
+mlflow.log_metrics({
+    "true_negatives": int(tn),
+    "false_positives": int(fp),
+    "false_negatives": int(fn),
+    "true_positives": int(tp)
+})
 
 # Save the tuned model
-joblib.dump(best_model, "models/fraud_detection_model_v2.pkl")
-
+model_path = MODEL_DIR / "fraud_detection_model_v2.pkl"
+joblib.dump(best_model, model_path)
 print("\nTuned model saved successfully!")
 
-with open("models/fraud_detection_threshold.json", "w") as file:
+# Save the selected threshold
+threshold_path = MODEL_DIR / "fraud_detection_threshold.json"
+
+with open(threshold_path, "w") as file:
     json.dump({"threshold": BEST_THRESHOLD}, file)
 
 print("Best threshold saved successfully!")
+
+# Log additional MLflow information
+mlflow.log_param("decision_threshold", BEST_THRESHOLD)
+mlflow.log_metric("best_cv_pr_auc", random_search.best_score_)
+
+# Log saved files as MLflow artifacts
+mlflow.log_artifact(
+    str(model_path),
+    artifact_path="model_artifact"
+)
+
+mlflow.log_artifact(str(threshold_path))
+
+mlflow.log_artifact(str(REPORT_DIR / "model_comparison.csv"))
+
+# Close MLflow run
+mlflow.end_run()
+
+print("MLflow tracking completed successfully!")
