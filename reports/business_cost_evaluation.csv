@@ -1,0 +1,4 @@
+Strategy,True Negatives,False Positives,False Negatives,True Positives,Precision,Recall,Total Cost,Savings vs Flag All (%),Savings vs Flag None (%)
+Flag None,2899,0,185,0,0.0,0.0,3700,-27.63021731631597,0.0
+Flag All,0,2899,0,185,0.05998702983138781,1.0,2899,0.0,21.64864864864865
+XGBoost,1798,1101,12,173,0.1357927786499215,0.9351351351351351,1341,53.74266988616765,63.75675675675676
