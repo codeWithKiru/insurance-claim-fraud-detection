@@ -1,5 +1,11 @@
 # Insurance Claim Fraud Detection
 
+## 🚀 Live Demo
+
+**Try the deployed application:**
+
+[Insurance Claim Fraud Detection – Live App](https://insurance-claim-fraud-detection-2djnyyckq62mg3pc2vxara.streamlit.app/)
+
 An end-to-end machine learning project for identifying potentially fraudulent vehicle insurance claims using Random Forest and XGBoost.
 
 The project explores early-stage fraud risk prediction, model explainability, investigation prioritization, threshold optimization and demographic fairness assessment.
@@ -62,7 +68,6 @@ Cleaning results:
 ### Algorithms
 
 The project compares:
-
 - Logistic Regression
 - Random Forest
 - XGBoost
@@ -177,7 +182,9 @@ The project also includes:
 
 The primary application is the early-stage fraud detection interface.
 
-Run it using:
+**Live application:** [Open Insurance Claim Fraud Detection](https://insurance-claim-fraud-detection-2djnyyckq62mg3pc2vxara.streamlit.app/)
+
+Run locally using:
 
 `streamlit run src/app_early_stage.py`
 
@@ -195,7 +202,8 @@ insurance-claim-fraud-detection/
 │
 ├── data/
 │   ├── raw/
-│   └── processed/
+│   ├── processed/
+│   └── synthetic/
 │
 ├── models/
 │
@@ -217,6 +225,8 @@ insurance-claim-fraud-detection/
 │   └── shap_global_analysis.py
 │
 ├── tests/
+│   ├── test_batch_prediction.py
+│   └── test_drift_monitoring.py
 │
 ├── reports/
 ├── requirements.txt
@@ -309,6 +319,7 @@ python -m src.final_model_evaluation
 - Streamlit
 - Matplotlib
 - MLflow
+- SciPy
 - Pytest
 
 ## Limitations
