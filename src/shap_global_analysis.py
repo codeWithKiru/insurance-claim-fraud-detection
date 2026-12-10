@@ -3,6 +3,7 @@ import pandas as pd
 import joblib
 import shap
 import matplotlib.pyplot as plt
+import numpy as np
 
 from sklearn.model_selection import train_test_split
 from src.feature_engineering import add_engineered_features
@@ -44,8 +45,18 @@ xgb_model = model.named_steps["classifier"]
 # 4. Transform test data using the fitted preprocessor
 X_test_transformed = preprocessor.transform(X_test)
 
-# Use a sample of 500 test records for SHAP analysis
-X_sample = X_test_transformed[:500]
+# Select a reproducible random sample of 500 test records
+rng =  np.random.default_rng(42)
+
+sample_size = min(500, X_test_transformed.shape[0])
+
+sample_indices = rng.choice(
+    X_test_transformed.shape[0],
+    size=sample_size,
+    replace=False
+)
+
+X_sample = X_test_transformed[sample_indices]
 
 if hasattr(X_sample, "toarray"):
     X_sample = X_sample.toarray()

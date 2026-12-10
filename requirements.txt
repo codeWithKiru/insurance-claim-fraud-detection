@@ -6,3 +6,4 @@ joblib
 xgboost
 shap
 matplotlib
+mlflow==3.18.1

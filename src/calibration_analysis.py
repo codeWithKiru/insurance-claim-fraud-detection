@@ -6,10 +6,7 @@ import matplotlib.pyplot as plt
 
 from sklearn.model_selection import train_test_split
 from sklearn.calibration import calibration_curve
-from sklearn.metrics import (
-    brier_score_loss,
-    log_loss
-)
+from sklearn.metrics import brier_score_loss, log_loss
 
 from src.feature_engineering import add_engineered_features
 
@@ -24,7 +21,7 @@ y = df["FraudFound_P"]
 X["RepNumber"] = X["RepNumber"].astype(str)
 
 
-# 2. Recreate the original train/validation/test split
+# 2. Recreate original data split
 X_temp, X_test, y_temp, y_test = train_test_split(
     X,
     y,
@@ -42,60 +39,96 @@ X_train, X_val, y_train, y_val = train_test_split(
 )
 
 
-# 3. Load the saved model
+# 3. Load saved model and calibrator
 model = joblib.load(
     "models/fraud_detection_model_v2.pkl"
 )
 
+calibrator = joblib.load(
+    "models/fraud_probability_calibrator.pkl"
+)
 
-# 4. Predict probabilities on untouched test data
-test_probabilities = model.predict_proba(X_test)[:, 1]
+
+# 4. Generate raw test probabilities
+raw_probabilities = model.predict_proba(X_test)[:, 1]
 
 
-# 5. Calculate calibration metrics
-brier = brier_score_loss(
+# 5. Apply saved calibrator
+clipped = np.clip(raw_probabilities, 1e-6, 1 - 1e-6)
+
+logits = np.log(
+    clipped / (1 - clipped)
+).reshape(-1, 1)
+
+calibrated_probabilities = calibrator.predict_proba(
+    logits
+)[:, 1]
+
+
+# 6. Calculate evaluation metrics
+results = {
+    "Raw XGBoost": {
+        "Brier Score": brier_score_loss(
+            y_test, raw_probabilities
+        ),
+        "Log Loss": log_loss(
+            y_test, raw_probabilities
+        ),
+        "Mean Probability": raw_probabilities.mean()
+    },
+    "Calibrated XGBoost": {
+        "Brier Score": brier_score_loss(
+            y_test, calibrated_probabilities
+        ),
+        "Log Loss": log_loss(
+            y_test, calibrated_probabilities
+        ),
+        "Mean Probability": calibrated_probabilities.mean()
+    }
+}
+
+print("\n========== CALIBRATION EVALUATION ==========")
+
+for name, metrics in results.items():
+    print(f"\n{name}")
+
+    for metric, value in metrics.items():
+        print(f"{metric}: {value:.4f}")
+
+print(f"\nActual Fraud Rate: {y_test.mean():.4f}")
+
+
+# 7. Generate calibration curves
+raw_actual, raw_predicted = calibration_curve(
     y_test,
-    test_probabilities
+    raw_probabilities,
+    n_bins=10,
+    strategy="quantile"
 )
 
-logloss = log_loss(
+cal_actual, cal_predicted = calibration_curve(
     y_test,
-    test_probabilities
-)
-
-print("\n========== MODEL CALIBRATION ANALYSIS ==========")
-
-print(f"Test Brier Score: {brier:.4f}")
-print(f"Test Log Loss: {logloss:.4f}")
-
-print(
-    f"Mean Predicted Fraud Probability: "
-    f"{test_probabilities.mean():.4f}"
-)
-
-print(
-    f"Actual Fraud Rate: "
-    f"{y_test.mean():.4f}"
-)
-
-
-# 6. Generate calibration curve
-actual_fraction, predicted_mean = calibration_curve(
-    y_test,
-    test_probabilities,
+    calibrated_probabilities,
     n_bins=10,
     strategy="quantile"
 )
 
 
-# 7. Plot reliability diagram
-plt.figure(figsize=(8, 6))
+# 8. Plot comparison
+plt.figure(figsize=(9, 7))
 
 plt.plot(
-    predicted_mean,
-    actual_fraction,
+    raw_predicted,
+    raw_actual,
     marker="o",
-    label="XGBoost Model"
+    label="Raw XGBoost"
+)
+
+plt.plot(
+    cal_predicted,
+    cal_actual,
+    marker="s",
+    label="Calibrated XGBoost"
 )
 
 plt.plot(
@@ -108,7 +141,7 @@ plt.plot(
 plt.xlabel("Mean Predicted Fraud Probability")
 plt.ylabel("Actual Fraud Fraction")
 
-plt.title("Fraud Detection Model Calibration")
+plt.title("Raw vs Calibrated Model Reliability")
 
 plt.legend()
 plt.grid(alpha=0.3)
@@ -116,26 +149,26 @@ plt.grid(alpha=0.3)
 plt.tight_layout()
 
 plt.savefig(
-    "reports/calibration_curve.png",
+    "reports/calibration_comparison.png",
     dpi=300
 )
 
 plt.close()
 
 
-# 8. Display calibration table
+# 9. Save calibration comparison table
 calibration_table = pd.DataFrame({
-    "Mean_Predicted_Probability": predicted_mean,
-    "Actual_Fraud_Rate": actual_fraction
+    "Raw_Mean_Predicted": raw_predicted,
+    "Raw_Actual_Fraud_Rate": raw_actual,
+    "Calibrated_Mean_Predicted": cal_predicted,
+    "Calibrated_Actual_Fraud_Rate": cal_actual
 })
 
 print("\n========== CALIBRATION TABLE ==========")
-print(
-    calibration_table.to_string(
-        index=False,
-        float_format="%.4f"
-    )
-)
+print(calibration_table.to_string(
+    index=False,
+    float_format="%.4f"
+))
 
-print("\nCalibration analysis completed!")
-print("Saved: reports/calibration_curve.png")
+print("\nCalibration evaluation completed!")
+print("Saved: reports/calibration_comparison.png")
