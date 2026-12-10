@@ -1,10 +1,11 @@
+
 # Python virtual environments
 .venv/
 .venv-linux/
 venv/
 env/
 
-# Python cache files
+# Python cache
 __pycache__/
 *.py[cod]
 *$py.class
@@ -21,12 +22,17 @@ htmlcov/
 models/*
 !models/fraud_detection_model_v2.pkl
 !models/fraud_detection_threshold.json
+!models/fraud_detection_model_early_stage.pkl
+!models/fraud_detection_threshold_early_stage.json
+!models/fraud_probability_calibrator.pkl
+!models/risk_boundaries.json
 
 # Dataset files
 data/*
 !data/processed/
 data/processed/*
 !data/processed/app_schema.json
+!data/processed/early_stage_app_schema.json
 
 # Environment variables and secrets
 .env
@@ -39,6 +45,6 @@ data/processed/*
 .DS_Store
 Thumbs.db
 
-# MLflow local experiment tracking
+# MLflow
 mlflow.db
 mlruns/
