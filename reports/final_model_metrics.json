@@ -1,0 +1,21 @@
+{
+    "Model": "Early-stage XGBoost",
+    "Dataset": "Fraud Oracle (1994-1996)",
+    "Test_Records": 3084,
+    "Decision_Threshold": 0.33,
+    "Fraud_Prevalence": 0.05998702983138781,
+    "Flagged_Claim_Rate": 0.5304798962386511,
+    "Accuracy": 0.5126459143968871,
+    "Balanced_Accuracy": 0.6749867148970288,
+    "Fraud_Precision": 0.09718826405867971,
+    "Fraud_Recall": 0.8594594594594595,
+    "Fraud_F1_Score": 0.17462932454695224,
+    "PR_AUC": 0.15212307701092978,
+    "ROC_AUC": 0.7527945330635916,
+    "Specificity": 0.49051397033459815,
+    "True_Negatives": 1422,
+    "False_Positives": 1477,
+    "False_Negatives": 26,
+    "True_Positives": 159,
+    "Relative_Business_Cost": 1997
+}
