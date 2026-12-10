@@ -2,24 +2,50 @@
 import streamlit as st
 import pandas as pd
 import joblib
+import numpy as np
+import json
+
+import shap
+import matplotlib.pyplot as plt
+
+from feature_engineering import add_engineered_features
+from batch_prediction import predict_batch
+from drift_monitoring import detect_data_drift
 
 # Load model and dataset
-model = joblib.load("models/fraud_detection_model.pkl")
-df = pd.read_csv("data/processed/fraud_cleaned.csv")
+model = joblib.load("models/fraud_detection_model_v2.pkl")
+with open("data/processed/app_schema.json", "r") as file:
+    schema = json.load(file)
 
-# Prepare feature information exactly as during training
-X = df.drop(columns=["FraudFound_P", "PolicyNumber"])
-X["RepNumber"] = X["RepNumber"].astype(str)
+numerical_features = [
+    col for col, details in schema.items()
+    if details["type"] == "numeric"
+]
 
-numerical_features = X.select_dtypes(
-    include=["int64", "float64"]
-).columns.tolist()
+categorical_features = [
+    col for col, details in schema.items()
+    if details["type"] == "categorical"
+]
 
-categorical_features = X.select_dtypes(
-    include=["str", "object"]
-).columns.tolist()
+with open("models/fraud_detection_threshold.json", "r") as file:
+    THRESHOLD = json.load(file)["threshold"]
 
-THRESHOLD = 0.10
+# Load probability calibrator
+calibrator = joblib.load("models/fraud_probability_calibrator.pkl")
+
+# Load risk category boundaries
+with open("models/risk_boundaries.json", "r") as file:
+    risk_boundaries = json.load(file)
+
+# Convert original threshold to calibrated probability scale
+threshold_logit = np.log(
+    np.clip(THRESHOLD, 1e-6, 1 - 1e-6) /
+    (1 - np.clip(THRESHOLD, 1e-6, 1 - 1e-6))
+)
+
+CALIBRATED_THRESHOLD = calibrator.predict_proba(
+    [[threshold_logit]]
+)[0][1]
 
 # Page configuration
 st.set_page_config(
@@ -38,6 +64,7 @@ st.info(
     "that a claim is fraudulent."
 )
 
+
 input_data = {}
 
 with st.form("claim_form"):
@@ -46,39 +73,34 @@ with st.form("claim_form"):
 
     col1, col2 = st.columns(2)
 
-    for index, feature in enumerate(X.columns):
+    for index, feature in enumerate(schema.keys()):
 
         container = col1 if index % 2 == 0 else col2
 
         with container:
 
-            if feature in numerical_features:
-                minimum = int(X[feature].min())
-                maximum = int(X[feature].max())
-                default = int(X[feature].median())
+            details = schema[feature]
 
+            if details["type"] == "numeric":
                 input_data[feature] = st.number_input(
                     feature,
-                    min_value=minimum,
-                    max_value=maximum,
-                    value=default,
-                    step=1
+                    min_value=float(details["min"]),
+                    max_value=float(details["max"]),
+                    value=float(details["default"]),
+                    step=1.0
                 )
 
             else:
-                options = sorted(
-                    X[feature].dropna().astype(str).unique().tolist()
-                )
-
                 input_data[feature] = st.selectbox(
                     feature,
-                    options
+                    details["options"]
                 )
 
     submitted = st.form_submit_button(
         "Predict Fraud Risk",
         type="primary"
     )
+
 
 
 if submitted:
@@ -88,53 +110,61 @@ if submitted:
     # Match the training data types
     input_df["RepNumber"] = input_df["RepNumber"].astype(str)
 
-    probability = model.predict_proba(input_df)[0][1]
+    # Generate the same engineered features used during training
+    input_df = add_engineered_features(input_df)
+
+    # Get raw model probability
+    raw_probability = model.predict_proba(input_df)[0][1]
+
+    # Calibrate probability
+    probability = calibrator.predict_proba(
+        [[np.log(np.clip(raw_probability, 1e-6, 1 - 1e-6) /
+        (1 - np.clip(raw_probability, 1e-6, 1 - 1e-6)))]]
+    )[0][1]
+
     probability_percent = probability * 100
 
+    # Classify using calibrated probability
     prediction = (
         "Fraudulent"
-        if probability >= THRESHOLD
+        if probability >= CALIBRATED_THRESHOLD
         else "Genuine"
     )
 
-    # Determine display risk category
-    if probability < 0.05:
+    # Determine display risk category using calibrated boundaries
+    if probability < risk_boundaries["low_boundary"]:
         risk_level = "Low"
         risk_color = "success"
-        risk_message = "Lower estimated fraud risk"
-    elif probability < THRESHOLD:
-        risk_level = "Moderate"
-        risk_color = "warning"
+        risk_message = "Low estimated fraud risk"
+
+    elif probability < risk_boundaries["medium_boundary"]:
+        risk_level = "Medium"
+        risk_color = "info"
         risk_message = "Moderate estimated fraud risk"
-    else:
+
+    elif probability < risk_boundaries["high_boundary"]:
         risk_level = "High"
+        risk_color = "warning"
+        risk_message = "High estimated fraud risk"
+
+    else:
+        risk_level = "Very High"
         risk_color = "error"
-        risk_message = "Higher estimated fraud risk"
-
-    st.divider()
-    st.subheader("📊 Prediction Result")
-
-    col1, col2 = st.columns(2)
-
-    with col1:
-        st.metric(
-            "Estimated Fraud Probability",
-            f"{probability_percent:.2f}%"
-        )
-
-    with col2:
-        st.metric(
-            "Risk Category",
-            risk_level
-        )
+        risk_message = "Very high estimated fraud risk"
 
     # Probability progress bar
     st.write("**Fraud Probability**")
+    st.metric(
+        "Estimated Fraud Probability",
+        f"{probability_percent:.2f}%"
+    )
     st.progress(float(probability))
 
     # Risk message
     if risk_color == "success":
         st.success(f"✅ {risk_message}")
+    elif risk_color == "info":
+        st.info(f"ℹ️ {risk_message}")
     elif risk_color == "warning":
         st.warning(f"⚠️ {risk_message}")
     else:
@@ -142,7 +172,9 @@ if submitted:
 
     st.write("**Model Classification:**", prediction)
 
-    st.caption(f"Decision threshold: {THRESHOLD:.2f}")
+    st.caption(
+        f"Calibrated decision threshold: {CALIBRATED_THRESHOLD:.2%}"
+    )
 
     st.info(
         "This prediction is an estimate generated by a machine-learning "
@@ -151,8 +183,212 @@ if submitted:
     )
 
     st.caption(
-        "Display risk bands: Low < 5%, Moderate 5% to below 10%, "
-        "High ≥ 10%. These are illustrative categories, not independently "
-        "validated risk levels."
+        f"Risk boundaries: "
+        f"Low < {risk_boundaries['low_boundary']:.2%} | "
+        f"Medium < {risk_boundaries['medium_boundary']:.2%} | "
+        f"High < {risk_boundaries['high_boundary']:.2%} | "
+        f"Very High ≥ {risk_boundaries['high_boundary']:.2%}"
     )
 
+
+    # SHAP explanation
+    st.divider()
+    st.subheader("🔍 Why did the model make this prediction?")
+
+    try:
+        preprocessor = model.named_steps["preprocessor"]
+        classifier = model.named_steps["classifier"]
+
+        # Transform the claim using the trained preprocessing pipeline
+        transformed_input = preprocessor.transform(input_df)
+
+        if hasattr(transformed_input, "toarray"):
+            transformed_input = transformed_input.toarray()
+
+        # Generate SHAP values
+        explainer = shap.TreeExplainer(classifier)
+        shap_values = explainer(transformed_input)
+
+        # Get the original transformed feature names
+        feature_names = preprocessor.get_feature_names_out()
+
+        # Display the top 5 contributing features in simple language
+        shap_contributions = shap_values.values[0]
+
+        top_indices = np.argsort(
+            np.abs(shap_contributions)
+        )[::-1][:5]
+
+        st.markdown("### Top 5 factors influencing this prediction")
+
+        for index in top_indices:
+            feature_name = feature_names[index]
+
+            # Make encoded feature names easier to read
+            readable_name = (
+                feature_name
+                .replace("cat__", "")
+                .replace("num__", "")
+                .replace("_", " ")
+            )
+
+            contribution = shap_contributions[index]
+
+            if contribution > 0:
+                direction = "Increased"
+            else:
+                direction = "Decreased"
+
+            st.write(
+                f"- **{readable_name}**: {direction} the model's "
+                f"fraud score (SHAP: {contribution:+.2f})"
+            )
+
+        explanation = shap.Explanation(
+            values=shap_values.values[0],
+            base_values=shap_values.base_values[0],
+            data=transformed_input[0],
+            feature_names=feature_names
+        )
+
+        # Display the top contributing features
+        shap.plots.waterfall(
+            explanation,
+            max_display=10,
+            show=False
+        )
+
+        st.pyplot(plt.gcf())
+        plt.close()
+
+    except Exception as e:
+        st.warning(f"SHAP explanation could not be generated: {e}")
+
+# Batch prediction section
+st.divider()
+st.header("📂 Batch Fraud Detection")
+
+uploaded_file = st.file_uploader(
+    "Upload Claims CSV",
+    type=["csv"],
+    key="batch_csv"
+)
+
+if uploaded_file is not None:
+    try:
+        batch_df = pd.read_csv(uploaded_file)
+
+        st.write("Uploaded data preview")
+        st.dataframe(batch_df.head())
+
+        if st.button("Predict Batch Fraud Risk"):
+            results = predict_batch(batch_df)
+
+            # Data Drift Monitoring
+            reference_df = pd.read_csv("data/processed/fraud_cleaned.csv")
+
+            drift_results = detect_data_drift(
+                reference_df,
+                batch_df
+            )
+
+            st.subheader("📊 Data Drift Monitoring")
+            st.dataframe(drift_results, use_container_width=True)
+
+            significant_drift = drift_results[
+                drift_results["Drift_Status"] == "Significant drift"
+            ]
+
+            st.metric("Features with Significant Drift", len(significant_drift))
+
+            st.success(f"Successfully processed {len(results)} claims.")
+
+            # Summary metrics
+            total = len(results)
+            fraudulent = (results["Prediction"] == "Fraudulent").sum()
+            genuine = total - fraudulent
+            high_risk = results["Risk_Category"].isin(
+                ["High", "Very High"]
+            ).sum()
+
+            col1, col2, col3, col4 = st.columns(4)
+
+            col1.metric("Total Claims", total)
+            col2.metric("Fraudulent", fraudulent)
+            col3.metric("Genuine", genuine)
+            col4.metric("High / Very High Risk", high_risk)
+
+            # Risk distribution chart
+            st.subheader("Risk Category Distribution")
+            risk_counts = (
+                results["Risk_Category"]
+                .value_counts()
+                .reindex(["Low", "Medium", "High", "Very High"], fill_value=0)
+            )
+            st.bar_chart(risk_counts)
+
+            # Filter results
+            st.subheader("Batch Prediction Results")
+
+            filter_option = st.selectbox(
+                "Filter Claims",
+                [
+                    "All Claims",
+                    "Fraudulent Only",
+                    "Genuine Only",
+                    "High & Very High Risk",
+                    "Very High Risk Only"
+                ]
+            )
+
+            if filter_option == "Fraudulent Only":
+                filtered_results = results[
+                    results["Prediction"] == "Fraudulent"
+                ]
+            elif filter_option == "Genuine Only":
+                filtered_results = results[
+                    results["Prediction"] == "Genuine"
+                ]
+            elif filter_option == "High & Very High Risk":
+                filtered_results = results[
+                    results["Risk_Category"].isin(["High", "Very High"])
+                ]
+            elif filter_option == "Very High Risk Only":
+                filtered_results = results[
+                    results["Risk_Category"] == "Very High"
+                ]
+            else:
+                filtered_results = results
+
+            st.write(f"Showing {len(filtered_results)} claims")
+            st.dataframe(filtered_results, use_container_width=True)
+
+            # Download only high-risk claims
+            high_risk_results = results[
+                results["Risk_Category"].isin(["High", "Very High"])
+            ]
+
+            high_risk_csv = high_risk_results.to_csv(
+                index=False
+            ).encode("utf-8")
+
+            st.download_button(
+                label="Download High-Risk Claims CSV",
+                data=high_risk_csv,
+                file_name="high_risk_claims.csv",
+                mime="text/csv",
+                key="download_high_risk"
+            )
+
+            # Download filtered predictions
+            csv_data = filtered_results.to_csv(index=False).encode("utf-8")
+
+            st.download_button(
+                "Download Predictions CSV",
+                data=csv_data,
+                file_name="fraud_predictions.csv",
+                mime="text/csv"
+            )
+
+    except Exception as e:
+        st.error(f"Batch prediction failed: {e}")

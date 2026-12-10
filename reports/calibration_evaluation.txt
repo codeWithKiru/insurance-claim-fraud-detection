@@ -1,0 +1,30 @@
+
+========== CALIBRATION EVALUATION ==========
+
+Raw XGBoost
+Brier Score: 0.0830
+Log Loss: 0.2551
+Mean Probability: 0.1605
+
+Calibrated XGBoost
+Brier Score: 0.0502
+Log Loss: 0.1798
+Mean Probability: 0.0600
+
+Actual Fraud Rate: 0.0600
+
+========== CALIBRATION TABLE ==========
+ Raw_Mean_Predicted  Raw_Actual_Fraud_Rate  Calibrated_Mean_Predicted  Calibrated_Actual_Fraud_Rate
+             0.0004                 0.0000                     0.0018                        0.0000
+             0.0008                 0.0000                     0.0031                        0.0000
+             0.0023                 0.0032                     0.0055                        0.0032
+             0.0081                 0.0065                     0.0114                        0.0065
+             0.0192                 0.0195                     0.0188                        0.0195
+             0.0487                 0.0162                     0.0322                        0.0162
+             0.1382                 0.0809                     0.0606                        0.0809
+             0.2759                 0.1266                     0.0967                        0.1266
+             0.4458                 0.1169                     0.1420                        0.1169
+             0.6647                 0.2298                     0.2280                        0.2298
+
+Calibration evaluation completed!
+Saved: reports/calibration_comparison.png
